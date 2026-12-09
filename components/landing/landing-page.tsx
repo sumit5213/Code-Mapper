@@ -179,6 +179,7 @@ export function LandingPage({
           <hr className="border-t border-line" />
         </div>
 
+      
         {/* 5. Supported Frameworks and Technologies */}
         <section id="frameworks" className="scroll-mt-12 mx-auto max-w-[1140px] px-6 py-20 lg:py-28">
           <div className="max-w-2xl">

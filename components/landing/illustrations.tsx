@@ -9,6 +9,7 @@ export function HeroIllustration() {
           <span className="h-2 w-2 rounded-full bg-line" />
           <span className="ml-2 font-mono text-[10px] text-fg-muted">interactive-canvas.svg</span>
         </div>
+        
         <div className="flex items-center gap-2 font-mono text-[10px] text-fg-muted">
           <span className="inline-flex items-center gap-1">
             <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "var(--incoming)" }} />

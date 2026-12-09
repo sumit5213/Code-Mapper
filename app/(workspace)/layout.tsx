@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { ThemeControl } from "@/components/theme-control";
 import { parseTheme, THEME_COOKIE } from "@/lib/theme";
 
+
 // Everything inside the app renders within this shell, always under an
 // active organization. No organization yet means first sign-in: /start
 // resolves one before the workspace is shown.
