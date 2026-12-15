@@ -2,6 +2,8 @@
 
 import { useActionState, useState } from "react";
 import { submitLandingRepo, type LandingFormState } from "@/app/actions";
+import { AuthPromptModal } from "@/components/guest/auth-prompt-modal";
+import { MAX_GUEST_ANALYSES } from "@/lib/guest/constants";
 
 const INITIAL_STATE: LandingFormState = { error: null };
 
@@ -15,6 +17,12 @@ const POPULAR_EXAMPLES = [
 export function HeroForm() {
   const [state, formAction, isPending] = useActionState(submitLandingRepo, INITIAL_STATE);
   const [inputValue, setInputValue] = useState("");
+  const [dismissedState, setDismissedState] = useState<LandingFormState | null>(null);
+
+  const limitModalOpen = Boolean(state.limitReached && dismissedState !== state);
+  const redirectUrl = state.pendingUrl
+    ? `/dashboard?repo=${encodeURIComponent(state.pendingUrl)}`
+    : "/dashboard";
 
   function handleExampleClick(repo: string) {
     setInputValue(`https://github.com/${repo}`);
@@ -103,6 +111,14 @@ export function HeroForm() {
           </button>
         ))}
       </div>
+
+      <AuthPromptModal
+        open={limitModalOpen}
+        onClose={() => setDismissedState(state)}
+        title={`Guest limit of ${MAX_GUEST_ANALYSES} repositories reached`}
+        description="You can explore up to 2 repositories in temporary guest mode without signing in. Sign in or create a free account to analyse unlimited repositories and keep your history on your dashboard."
+        redirectUrl={redirectUrl}
+      />
     </div>
   );
 }

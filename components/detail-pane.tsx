@@ -48,6 +48,11 @@ type Props = {
   explanations: ReadonlyMap<string, ExplanationState>;
   freshness: ReadonlyMap<string, Freshness>;
   onExplain: (target: ExplainTarget) => void;
+  guest?: {
+    remainingExplanations: number;
+    maxExplanations: number;
+    onRequestAuth: () => void;
+  };
 };
 
 export function DetailPane(props: Props) {
@@ -78,6 +83,7 @@ export function DetailPane(props: Props) {
       onExplain={props.onExplain}
       isPath={(p) => byPath.has(p)}
       renderPath={(p) => <InlinePath path={p} paths={paths} />}
+      guest={props.guest}
     />
   );
 

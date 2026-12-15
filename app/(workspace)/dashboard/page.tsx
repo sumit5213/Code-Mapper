@@ -1,8 +1,13 @@
 import { auth } from "@clerk/nextjs/server";
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { AnalysisRow, type RowData } from "@/components/progress/analysis-row";
 import { StateMark } from "@/components/state-mark";
 import { SubmitForm } from "@/components/submit-form";
+import { safeRedirectPath } from "@/lib/auth-redirect";
+import { migrateGuestSessionToOrg } from "@/lib/guest/migrate";
+import { GUEST_RETURN_COOKIE, readGuestSession } from "@/lib/guest/store";
 import { isStale, type Status } from "@/lib/pipeline/stages";
 import { createServerSupabase } from "@/lib/supabase/server";
 import { ago } from "@/lib/time";
@@ -16,7 +21,7 @@ export default async function DashboardPage({
 }: {
   searchParams?: Promise<{ repo?: string }>;
 }) {
-  const { sessionClaims } = await auth();
+  const { orgId, sessionClaims } = await auth();
   const params = await searchParams;
   const initialUrl = params?.repo;
 
@@ -27,6 +32,18 @@ export default async function DashboardPage({
     throw new Error(
       'Session token has no org_name claim. Add "org_name": "{{org.name}}" in Clerk → Sessions → Customize session token.',
     );
+  }
+
+  // If this user explored repositories as a guest before signing in, persist
+  // their cached guest analyses into their organization before loading history.
+  const jar = await cookies();
+  const returnClaim = safeRedirectPath(jar.get(GUEST_RETURN_COOKIE)?.value);
+  if (returnClaim?.startsWith("/explore/")) {
+    redirect(returnClaim);
+  }
+  const guestSession = orgId ? await readGuestSession() : null;
+  if (guestSession && orgId) {
+    await migrateGuestSessionToOrg(guestSession.id, orgId);
   }
 
   const rows = await loadRows();

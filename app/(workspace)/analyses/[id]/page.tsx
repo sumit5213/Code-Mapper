@@ -15,13 +15,22 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // One address per analysis: the map once it's complete, the run's progress
 // until then. The progress view refreshes this page when the last stage
 // lands, so a finished run turns into its map in place.
-export default async function AnalysisPage({ params }: PageProps<"/analyses/[id]">) {
+export default async function AnalysisPage({
+  params,
+  searchParams,
+}: PageProps<"/analyses/[id]"> & {
+  searchParams?: Promise<{ select?: string; tab?: string; autoExplain?: string }>;
+}) {
   const { id } = await params;
+  const query = await searchParams;
   const loaded = UUID.test(id) ? await loadAnalysis(id) : null;
   if (!loaded) notFound();
 
   if (loaded.kind === "map") {
     const { result, modelRoles, header } = loaded;
+    const initialSelect = typeof query?.select === "string" ? query.select : null;
+    const initialTab = query?.tab === "explanation" ? "explanation" : "structure";
+    const autoExplain = query?.autoExplain === "1";
     // Only what the pane shows crosses to the browser, not the whole coverage report.
     return (
       <div className="flex h-full flex-col">
@@ -34,6 +43,9 @@ export default async function AnalysisPage({ params }: PageProps<"/analyses/[id]
           modelRoles={modelRoles}
           analysisId={header.analysisId}
           commitSha={header.commitSha}
+          initialSelect={initialSelect}
+          initialTab={initialTab}
+          autoExplain={autoExplain}
           repository={{
             name: header.repository.name,
             projects: result.projects,

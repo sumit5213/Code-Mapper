@@ -1,13 +1,15 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   explainFileAction,
   explainFolderAction,
   fileAtHeadAction,
   repositoryHeadAction,
+  type FileAtHead,
   type HeadResult,
 } from "@/app/(workspace)/analyses/[id]/actions";
+import type { GuestExplainResult } from "@/app/explore/[id]/actions";
 import { foldDirectories } from "@/lib/graph/fold";
 import type { Selection } from "@/lib/graph/highlight";
 import type { Direction } from "@/lib/graph/reach";
@@ -21,6 +23,22 @@ import { DependencyMap } from "./map/dependency-map";
 import { RouteTable } from "./route-table";
 import { Shell } from "./shell";
 
+export type GuestViewConfig = {
+  initialRemainingExplanations: number;
+  maxExplanations: number;
+  onRemainingChange?: (remaining: number) => void;
+  onRequestAuth: (context?: {
+    select?: string;
+    tab?: Tab;
+    autoExplain?: boolean;
+    reason: "limit" | "rerun" | "manual";
+  }) => void;
+  explainFile: (analysisId: string, path: string) => Promise<GuestExplainResult>;
+  explainFolder: (analysisId: string, dir: string) => Promise<GuestExplainResult>;
+  repositoryHead: (analysisId: string) => Promise<HeadResult>;
+  fileAtHead: (analysisId: string, path: string, head: string) => Promise<FileAtHead>;
+};
+
 // Owns what the map, the rail and the pane share: which folders are open,
 // what's selected, what's hovered, which category is picked, and what the pane
 // has open. Everything either side
@@ -32,6 +50,49 @@ type MapSnapshot = {
   positions: ReadonlyMap<string, { x: number; y: number }>;
 };
 
+function resolveInitialSnapshot(
+  initialSelect: string | null | undefined,
+  byPath: ReadonlyMap<string, ParsedFile>,
+  folding: ReturnType<typeof foldDirectories>,
+): MapSnapshot {
+  if (!initialSelect) {
+    return { open: new Map(), selection: null, positions: new Map() };
+  }
+  if (initialSelect.startsWith("file:")) {
+    const path = initialSelect.slice(5);
+    if (byPath.has(path)) {
+      const open = new Map<string, number>();
+      const dir = folding.groupOf.get(path);
+      const group = folding.groups.find((g) => g.dir === dir);
+      if (dir !== undefined && group) {
+        const ranked = rankGroupFiles(group, byPath);
+        const index = ranked.indexOf(path);
+        open.set(groupId(dir), Math.max(0, index - Math.floor(MAX_ROWS / 2)));
+      }
+      return { open, selection: { kind: "file", path }, positions: new Map() };
+    }
+  }
+  if (initialSelect.startsWith("group:")) {
+    const dir = initialSelect.slice(6);
+    const group = folding.groups.find((g) => g.dir === dir || groupId(g.dir) === dir);
+    if (group) {
+      const id = groupId(group.dir);
+      return { open: new Map([[id, 0]]), selection: { kind: "group", id }, positions: new Map() };
+    }
+  }
+  return { open: new Map(), selection: null, positions: new Map() };
+}
+
+function serializeSelection(
+  selection: Selection,
+  folding: ReturnType<typeof foldDirectories>,
+): string | null {
+  if (!selection) return null;
+  if (selection.kind === "file") return `file:${selection.path}`;
+  const group = folding.groups.find((g) => groupId(g.dir) === selection.id);
+  return group ? `group:${group.dir}` : null;
+}
+
 export function AnalysisView({
   files,
   edges,
@@ -41,6 +102,11 @@ export function AnalysisView({
   analysisId,
   commitSha,
   repository,
+  initialSelect,
+  initialTab,
+  autoExplain,
+  onViewStateChange,
+  guest,
 }: {
   files: ParsedFile[];
   edges: Edge[];
@@ -51,6 +117,11 @@ export function AnalysisView({
   analysisId: string;
   commitSha: string;
   repository: Omit<RepositoryFacts, "routes">;
+  initialSelect?: string | null;
+  initialTab?: Tab;
+  autoExplain?: boolean;
+  onViewStateChange?: (state: { select: string | null; tab: Tab }) => void;
+  guest?: GuestViewConfig;
 }) {
   const folding = useMemo(() => foldDirectories(files), [files]);
   const byPath = useMemo(() => new Map(files.map((f) => [f.path, f])), [files]);
@@ -63,14 +134,14 @@ export function AnalysisView({
     future: MapSnapshot[];
   }>(() => ({
     past: [],
-    present: { open: new Map(), selection: null, positions: new Map() },
+    present: resolveInitialSnapshot(initialSelect, byPath, folding),
     future: [],
   }));
   const { open, selection, positions } = history.present;
 
   const [hover, setHover] = useState<Selection>(null);
   // Held here rather than in the pane so it outlives every change of selection.
-  const [tab, setTab] = useState<Tab>("structure");
+  const [tab, setTab] = useState<Tab>(initialTab ?? "structure");
   // Likewise, so the same walk shows for each file while comparing them.
   const [walk, setWalk] = useState<Direction | null>(null);
   const [insightsOpen, setInsightsOpen] = useState(false);
@@ -80,20 +151,77 @@ export function AnalysisView({
   const [centre, setCentre] = useState<"map" | "routes">("map");
   // Explanations fetched on this page, by file or folder, so moving the
   // selection away and back finds the answer still there without asking again.
-  const [explanations, setExplanations] = useState<ReadonlyMap<string, ExplanationState>>(() => new Map());
-  const [freshness, setFreshness] = useState<ReadonlyMap<string, Freshness>>(() => new Map());
+  const initialTarget = useMemo((): ExplainTarget | null => {
+    if (!autoExplain) return null;
+    const snap = resolveInitialSnapshot(initialSelect, byPath, folding);
+    if (!snap.selection) return null;
+    if (snap.selection.kind === "file") return { kind: "file", path: snap.selection.path };
+    const targetId = snap.selection.id;
+    const group = folding.groups.find((g) => groupId(g.dir) === targetId);
+    return group ? { kind: "group", dir: group.dir } : null;
+  }, [autoExplain, initialSelect, byPath, folding]);
+
+  const [explanations, setExplanations] = useState<ReadonlyMap<string, ExplanationState>>(() =>
+    initialTarget ? new Map([[targetKey(initialTarget), { status: "loading" }]]) : new Map(),
+  );
+  const [freshness, setFreshness] = useState<ReadonlyMap<string, Freshness>>(() =>
+    initialTarget ? new Map([[targetKey(initialTarget), { status: "checking" }]]) : new Map(),
+  );
   const [modelRoles, setModelRoles] = useState<ReadonlyMap<string, ModelRole>>(() => new Map(Object.entries(storedModelRoles)));
+  const [remainingExplanations, setRemainingExplanations] = useState<number>(
+    guest?.initialRemainingExplanations ?? 0,
+  );
   // The repository's latest commit, asked for once per page load: GitHub's
   // unauthenticated API allows few requests, and one answer serves every file.
   const head = useRef<Promise<HeadResult> | null>(null);
 
-  const explain = useCallback(
+  useEffect(() => {
+    onViewStateChange?.({ select: serializeSelection(selection, folding), tab });
+  }, [selection, folding, tab, onViewStateChange]);
+
+  const fetchExplanation = useCallback(
     (target: ExplainTarget) => {
       const key = targetKey(target);
-      setExplanations((prev) => new Map(prev).set(key, { status: "loading" }));
-      setFreshness((prev) => new Map(prev).set(key, { status: "checking" }));
 
       void (async () => {
+        if (guest) {
+          const result = await (target.kind === "file"
+            ? guest.explainFile(analysisId, target.path)
+            : guest.explainFolder(analysisId, target.dir));
+          if (!result.ok && result.expired) {
+            window.location.replace("/");
+            return;
+          }
+          if (!result.ok && result.limitReached) {
+            setExplanations((prev) => {
+              const next = new Map(prev);
+              next.delete(key);
+              return next;
+            });
+            setFreshness((prev) => {
+              const next = new Map(prev);
+              next.delete(key);
+              return next;
+            });
+            setRemainingExplanations(0);
+            guest.onRemainingChange?.(0);
+            guest.onRequestAuth({ select: key, tab: "explanation", autoExplain: true, reason: "limit" });
+            return;
+          }
+          setExplanations((prev) =>
+            new Map(prev).set(key, result.ok ? { status: "done", result } : { status: "error", error: result.error }),
+          );
+          if (result.ok) {
+            setRemainingExplanations(result.remainingExplanations);
+            guest.onRemainingChange?.(result.remainingExplanations);
+            if (target.kind === "file" && result.labelled?.role) {
+              const role = result.labelled.role;
+              setModelRoles((prev) => new Map(prev).set(target.path, role));
+            }
+          }
+          return;
+        }
+
         const result = await (target.kind === "file" ? explainFileAction(analysisId, target.path) : explainFolderAction(analysisId, target.dir));
         setExplanations((prev) => new Map(prev).set(key, result.ok ? { status: "done", result } : { status: "error", error: result.error }));
         if (result.ok && target.kind === "file" && result.labelled?.role) {
@@ -105,21 +233,40 @@ export function AnalysisView({
       // Alongside the explanation, not in front of it: a cached answer shows
       // at once, and whether it's current arrives when GitHub answers.
       void (async () => {
-        const latest = await (head.current ??= repositoryHeadAction(analysisId));
+        const fetchHead = guest ? guest.repositoryHead : repositoryHeadAction;
+        const fetchFileAtHead = guest ? guest.fileAtHead : fileAtHeadAction;
+        const latest = await (head.current ??= fetchHead(analysisId));
         if (!latest.ok) head.current = null;
         let state: Freshness;
         if (!latest.ok) state = { status: "unknown", error: latest.error };
         else if (latest.head === latest.analysed) state = { status: "current" };
         else if (target.kind === "group") state = { status: "moved", head: latest.head, file: null };
         else {
-          const file = await fileAtHeadAction(analysisId, target.path, latest.head);
+          const file = await fetchFileAtHead(analysisId, target.path, latest.head);
           state = file.ok ? { status: "moved", head: latest.head, file: file.state } : { status: "unknown", error: file.error };
         }
         setFreshness((prev) => new Map(prev).set(key, state));
       })();
     },
-    [analysisId],
+    [analysisId, guest],
   );
+
+  const explain = useCallback(
+    (target: ExplainTarget) => {
+      const key = targetKey(target);
+      setExplanations((prev) => new Map(prev).set(key, { status: "loading" }));
+      setFreshness((prev) => new Map(prev).set(key, { status: "checking" }));
+      fetchExplanation(target);
+    },
+    [fetchExplanation],
+  );
+
+  const autoExplained = useRef(false);
+  useEffect(() => {
+    if (!initialTarget || autoExplained.current) return;
+    autoExplained.current = true;
+    fetchExplanation(initialTarget);
+  }, [initialTarget, fetchExplanation]);
 
   const toggleCategory = useCallback((c: string) => setCategory((prev) => (prev === c ? null : c)), []);
 
@@ -370,6 +517,20 @@ export function AnalysisView({
           explanations={explanations}
           freshness={freshness}
           onExplain={explain}
+          guest={
+            guest
+              ? {
+                  remainingExplanations,
+                  maxExplanations: guest.maxExplanations,
+                  onRequestAuth: () =>
+                    guest.onRequestAuth({
+                      select: serializeSelection(selection, folding) ?? undefined,
+                      tab,
+                      reason: "rerun",
+                    }),
+                }
+              : undefined
+          }
         />
       }
     />

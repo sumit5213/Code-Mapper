@@ -35,19 +35,34 @@ export function ExplanationPanel(props: {
   onExplain: (target: ExplainTarget) => void;
   isPath: (path: string) => boolean;
   renderPath: (path: string) => ReactNode;
+  guest?: {
+    remainingExplanations: number;
+    maxExplanations: number;
+    onRequestAuth: () => void;
+  };
 }) {
-  const { target, state } = props;
+  const { target, state, guest } = props;
   const what = target.kind === "file" ? "this file" : "this folder";
 
   if (!state) {
     return (
       <div className="px-3 py-3 text-[11px]">
-        <ExplainButton label="Explain" onClick={() => props.onExplain(target)} />
+        <ExplainButton
+          label={guest && guest.remainingExplanations === 0 ? "Sign in to explain" : "Explain"}
+          onClick={() => props.onExplain(target)}
+        />
         <p className="mt-1.5 text-fg-muted">
           {target.kind === "file"
             ? "Written by a model from this file's source and every file it imports or is imported by, as parsed."
             : "Written by a model from what's in this folder and every import crossing into or out of it, as parsed."}
         </p>
+        {guest && (
+          <p className="mt-2 font-mono text-[10px] text-fg-muted">
+            {guest.remainingExplanations > 0
+              ? `${guest.remainingExplanations} of ${guest.maxExplanations} free guest explanations left`
+              : "Guest explanation limit reached · sign in for unlimited access"}
+          </p>
+        )}
       </div>
     );
   }
@@ -69,7 +84,13 @@ export function ExplanationPanel(props: {
   const { result } = state;
   return (
     <div className="px-3 py-3">
-      <FreshnessNote freshness={props.freshness} target={target} analysisId={props.analysisId} commitSha={props.commitSha} />
+      <FreshnessNote
+        freshness={props.freshness}
+        target={target}
+        analysisId={props.analysisId}
+        commitSha={props.commitSha}
+        onRequestAuth={guest?.onRequestAuth}
+      />
       <ExplanationText text={result.body} isPath={props.isPath} onPath={props.renderPath} />
       <div className="mt-3 space-y-0.5 border-t border-line pt-2 text-[10px] text-fg-muted">
         {result.labelled && (
@@ -89,7 +110,13 @@ export function ExplanationPanel(props: {
   );
 }
 
-function FreshnessNote(props: { freshness: Freshness | undefined; target: ExplainTarget; analysisId: string; commitSha: string }) {
+function FreshnessNote(props: {
+  freshness: Freshness | undefined;
+  target: ExplainTarget;
+  analysisId: string;
+  commitSha: string;
+  onRequestAuth?: () => void;
+}) {
   const router = useRouter();
   const f = props.freshness;
   if (!f || f.status === "current") return null;
@@ -111,7 +138,17 @@ function FreshnessNote(props: { freshness: Freshness | undefined; target: Explai
     <div className="mb-3 rounded-[3px] border border-line bg-raised px-2 py-1.5 text-[11px]">
       <p>{sentence}</p>
       <div className="mt-1.5">
-        <RerunButton analysisId={props.analysisId} label="Re-analyse" onStarted={() => router.refresh()} />
+        {props.onRequestAuth ? (
+          <button
+            type="button"
+            onClick={props.onRequestAuth}
+            className="h-6 rounded border border-line px-2 text-xs hover:bg-surface"
+          >
+            Sign in to re-analyse
+          </button>
+        ) : (
+          <RerunButton analysisId={props.analysisId} label="Re-analyse" onStarted={() => router.refresh()} />
+        )}
       </div>
     </div>
   );
