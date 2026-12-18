@@ -1,4 +1,5 @@
 import type { Edge, EdgeKind, ParsedFile } from "../parser/types.ts";
+import type { Group } from "./fold.ts";
 
 // What the detail pane lists, as arithmetic over the file and edge lists. Pure,
 // so the pane never has to ask anything for it.
@@ -63,4 +64,59 @@ export function rankRepository(files: readonly ParsedFile[]): RepositoryRankings
     mostDependedOn: { files: depended.slice(0, SUMMARY_LIMIT), total: depended.length },
     unimported: { files: unimported.slice(0, SUMMARY_LIMIT), total: unimported.length },
   };
+}
+
+export type SearchResults = {
+  folders: Group[];
+  files: ParsedFile[];
+};
+
+/** Display label for a folded directory group, matching the detail pane header. */
+export function folderLabel(dir: string): string {
+  return dir === "." ? "(root)" : `${dir}/`;
+}
+
+/** Normalizes a user search string for case-insensitive path matching. */
+export function normalizeSearchQuery(query: string): string {
+  return query.trim().replaceAll("\\", "/").toLowerCase();
+}
+
+/** Finds all folders and files whose paths contain the searched characters. */
+export function searchRepository(
+  files: readonly ParsedFile[],
+  groups: readonly Group[],
+  query: string,
+): SearchResults {
+  const needle = normalizeSearchQuery(query);
+  if (needle.length === 0) return { folders: [], files: [] };
+
+  const folders = groups
+    .filter((g) =>
+      g.dir === "."
+        ? folderLabel(g.dir).includes(needle) || needle === "."
+        : folderLabel(g.dir).toLowerCase().includes(needle),
+    )
+    .sort((a, b) => a.dir.localeCompare(b.dir));
+
+  const matchedFiles = files
+    .filter((f) => f.path.toLowerCase().includes(needle))
+    .sort((a, b) => a.path.localeCompare(b.path));
+
+  return { folders, files: matchedFiles };
+}
+
+/** Returns non-overlapping `[start, end)` character spans matching `query` case-insensitively. */
+export function matchRanges(text: string, query: string): [number, number][] {
+  const needle = normalizeSearchQuery(query);
+  if (needle.length === 0) return [];
+  const haystack = text.toLowerCase();
+  const ranges: [number, number][] = [];
+  let pos = 0;
+  while (pos <= haystack.length - needle.length) {
+    const found = haystack.indexOf(needle, pos);
+    if (found === -1) break;
+    ranges.push([found, found + needle.length]);
+    pos = found + needle.length;
+  }
+  return ranges;
 }

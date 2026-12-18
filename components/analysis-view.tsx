@@ -142,6 +142,7 @@ export function AnalysisView({
   const [hover, setHover] = useState<Selection>(null);
   // Held here rather than in the pane so it outlives every change of selection.
   const [tab, setTab] = useState<Tab>(initialTab ?? "structure");
+  const [searchOpen, setSearchOpen] = useState(false);
   // Likewise, so the same walk shows for each file while comparing them.
   const [walk, setWalk] = useState<Direction | null>(null);
   const [insightsOpen, setInsightsOpen] = useState(false);
@@ -323,6 +324,7 @@ export function AnalysisView({
   // Clicking a folded node is the one click it has, so opening it also selects
   // the panel it becomes.
   const openGroup = useCallback((id: string) => {
+    setSearchOpen(false);
     setHistory((curr) => ({
       past: [...curr.past.slice(-30), curr.present],
       present: {
@@ -337,6 +339,7 @@ export function AnalysisView({
 
   const closeGroup = useCallback(
     (id: string) => {
+      setSearchOpen(false);
       setHistory((curr) => {
         const next = new Map(curr.present.open);
         next.delete(id);
@@ -363,6 +366,7 @@ export function AnalysisView({
   );
 
   const toggleFile = useCallback((path: string) => {
+    setSearchOpen(false);
     setHistory((curr) => {
       const nextSelection: Selection =
         curr.present.selection?.kind === "file" && curr.present.selection.path === path ? null : { kind: "file", path };
@@ -429,7 +433,39 @@ export function AnalysisView({
     [folding, byPath, open],
   );
 
+  const revealGroup = useCallback(
+    (dir: string) => {
+      const group = folding.groups.find((g) => g.dir === dir);
+      if (!group) return;
+      const id = groupId(group.dir);
+      const alreadyOpen = open.has(id);
+      if (!alreadyOpen || selection?.kind !== "group" || selection.id !== id) {
+        setHistory((curr) => ({
+          past: [...curr.past.slice(-30), curr.present],
+          present: {
+            ...curr.present,
+            open: alreadyOpen ? curr.present.open : new Map(curr.present.open).set(id, 0),
+            selection: { kind: "group", id },
+          },
+          future: [],
+        }));
+      }
+      if (!alreadyOpen) setRefit((n) => n + 1);
+      setHover(null);
+    },
+    [folding, open, selection],
+  );
+
+  const revealFromRoutes = useCallback(
+    (path: string) => {
+      setSearchOpen(false);
+      reveal(path);
+    },
+    [reveal],
+  );
+
   const deselect = useCallback(() => {
+    setSearchOpen(false);
     setHistory((curr) => {
       if (curr.present.selection === null) return curr;
       return {
@@ -487,7 +523,7 @@ export function AnalysisView({
                 coverage={routeCoverage}
                 selection={selection}
                 hover={hover}
-                onReveal={reveal}
+                onReveal={revealFromRoutes}
                 onHover={setHover}
               />
             )}
@@ -505,11 +541,14 @@ export function AnalysisView({
           hover={hover}
           tab={tab}
           onTab={setTab}
+          searchOpen={searchOpen}
+          onSearchOpen={setSearchOpen}
           walk={walk}
           onWalk={setWalk}
           insightsOpen={insightsOpen}
           onInsightsOpen={setInsightsOpen}
           onReveal={reveal}
+          onRevealGroup={revealGroup}
           onHover={setHover}
           modelRoles={modelRoles}
           analysisId={analysisId}

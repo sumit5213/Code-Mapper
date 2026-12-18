@@ -2,7 +2,17 @@
 
 import { useMemo, useState, type ReactNode } from "react";
 import { categoryLabel, categoryOf, countByCategory } from "@/lib/graph/categories";
-import { neighboursOf, rankRepository, SUMMARY_LIMIT, type Neighbour, type Ranked } from "@/lib/graph/detail";
+import {
+  folderLabel,
+  matchRanges,
+  neighboursOf,
+  rankRepository,
+  searchRepository,
+  SUMMARY_LIMIT,
+  type Neighbour,
+  type Ranked,
+  type SearchResults,
+} from "@/lib/graph/detail";
 import type { Folding } from "@/lib/graph/fold";
 import type { Selection } from "@/lib/graph/highlight";
 import { findInsights, INSIGHT_SENTENCES, type Cycle } from "@/lib/graph/insights";
@@ -36,11 +46,14 @@ type Props = {
   hover: Selection;
   tab: Tab;
   onTab: (tab: Tab) => void;
+  searchOpen: boolean;
+  onSearchOpen: (open: boolean) => void;
   walk: Direction | null;
   onWalk: (walk: Direction | null) => void;
   insightsOpen: boolean;
   onInsightsOpen: (open: boolean) => void;
   onReveal: (path: string) => void;
+  onRevealGroup: (dir: string) => void;
   onHover: (hover: Selection) => void;
   modelRoles: ReadonlyMap<string, ModelRole>;
   analysisId: string;
@@ -58,6 +71,30 @@ type Props = {
 export function DetailPane(props: Props) {
   const { selection, folding, byPath } = props;
   const graph = useMemo(() => adjacency(props.edges), [props.edges]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [submittedQuery, setSubmittedQuery] = useState("");
+  const searchResults = useMemo(
+    () => searchRepository(props.files, folding.groups, submittedQuery),
+    [props.files, folding.groups, submittedQuery],
+  );
+
+  const submitSearch = () => {
+    const trimmed = searchQuery.trim();
+    if (trimmed.length === 0) {
+      setSubmittedQuery("");
+      props.onSearchOpen(false);
+      return;
+    }
+    setSubmittedQuery(trimmed);
+    props.onSearchOpen(true);
+  };
+
+  const clearSearch = () => {
+    setSearchQuery("");
+    setSubmittedQuery("");
+    props.onSearchOpen(false);
+  };
+
   // Whether a path is what the pointer is over, on the map or in here. A
   // hovered folder marks every file inside it.
   const isHovered = (path: string) => {
@@ -69,7 +106,30 @@ export function DetailPane(props: Props) {
   };
   const paths: PathActions = { isHovered, onReveal: props.onReveal, onHover: props.onHover };
 
-  if (!selection) return <RepositorySummary {...props} paths={paths} />;
+  const searchResultsPane = (
+    <SearchResultsView
+      results={searchResults}
+      query={submittedQuery}
+      selection={selection}
+      hover={props.hover}
+      paths={paths}
+      onRevealGroup={props.onRevealGroup}
+    />
+  );
+
+  if (!selection) {
+    return (
+      <RepositorySummary
+        {...props}
+        paths={paths}
+        searchQuery={searchQuery}
+        onSearchQueryChange={setSearchQuery}
+        onSearchSubmit={submitSearch}
+        onSearchClear={clearSearch}
+        searchResults={searchResultsPane}
+      />
+    );
+  }
 
   // Only a path that is a parsed file on this map becomes a link; anything
   // else the model wrote stays text.
@@ -96,6 +156,13 @@ export function DetailPane(props: Props) {
         caption="file"
         tab={props.tab}
         onTab={props.onTab}
+        searchQuery={searchQuery}
+        onSearchQueryChange={setSearchQuery}
+        searchOpen={props.searchOpen}
+        onSearchOpen={props.onSearchOpen}
+        onSearchSubmit={submitSearch}
+        onSearchClear={clearSearch}
+        searchResults={searchResultsPane}
         explanation={explanation({ kind: "file", path: file.path })}
       >
         <FileStructure
@@ -119,6 +186,13 @@ export function DetailPane(props: Props) {
       caption="folder"
       tab={props.tab}
       onTab={props.onTab}
+      searchQuery={searchQuery}
+      onSearchQueryChange={setSearchQuery}
+      searchOpen={props.searchOpen}
+      onSearchOpen={props.onSearchOpen}
+      onSearchSubmit={submitSearch}
+      onSearchClear={clearSearch}
+      searchResults={searchResultsPane}
       explanation={explanation({ kind: "group", dir: group.dir })}
     >
       <GroupStructure files={group.files} fan={groupFanOf(folding, props.edges, group.dir)} />
@@ -145,7 +219,20 @@ function RepositorySummary({
   insightsOpen,
   onInsightsOpen,
   paths,
-}: Props & { paths: PathActions }) {
+  searchQuery,
+  onSearchQueryChange,
+  searchOpen,
+  onSearchSubmit,
+  onSearchClear,
+  searchResults,
+}: Props & {
+  paths: PathActions;
+  searchQuery: string;
+  onSearchQueryChange: (query: string) => void;
+  onSearchSubmit: () => void;
+  onSearchClear: () => void;
+  searchResults: ReactNode;
+}) {
   const ranked = useMemo(() => rankRepository(files), [files]);
   const rootAdapter = repository.projects[0]?.adapter ?? "none";
   const nested = repository.projects.filter((p) => p.path !== "." && p.adapter !== "none");
@@ -157,11 +244,25 @@ function RepositorySummary({
     <div className="pb-3">
       <header className="border-b border-line px-3 py-2">
         <h2 className="font-mono text-[13px] font-semibold break-all">{repository.name}</h2>
-        <p className="mt-0.5 text-[11px] text-fg-muted">
-          Framework{" "}
-          <span className="text-fg">{rootAdapter === "none" ? "none detected" : rootAdapter}</span>
-          {nested.length > 0 && " at the root"}
-        </p>
+        <div className="mt-0.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px]">
+          <p className="min-w-0 text-fg-muted">
+            Framework{" "}
+            <span className="text-fg">{rootAdapter === "none" ? "none detected" : rootAdapter}</span>
+            {nested.length > 0 && " at the root"}
+          </p>
+          <SearchBox
+            query={searchQuery}
+            onQueryChange={onSearchQueryChange}
+            open={searchOpen}
+            onSubmit={onSearchSubmit}
+            onClear={onSearchClear}
+            className={`ml-auto -mb-[3px] max-w-full pb-0.5 transition-[width] duration-150 ${
+              searchQuery.length > 0 || searchOpen
+                ? "w-[10.5rem]"
+                : "w-[62px] focus-within:w-[10.5rem]"
+            }`}
+          />
+        </div>
         {nested.map((p) => (
           <p key={p.path} className="text-[11px] text-fg-muted">
             <span className="text-fg">{p.adapter}</span> in <span className="font-mono">{p.path}/</span>
@@ -169,62 +270,68 @@ function RepositorySummary({
         ))}
       </header>
 
-      <dl className="grid grid-cols-3 border-b border-line">
-        <Count label="Files" value={files.length} note={repository.skipped > 0 ? `${repository.skipped} skipped` : null} />
-        <Count
-          label="Imports"
-          value={imports}
-          note={repository.unresolved > 0 ? `${repository.unresolved} unresolved` : null}
-          title="Distinct file-to-file imports resolved inside this repository"
-        />
-        <Count
-          label="Routes"
-          value={repository.routes}
-          note={null}
-          title="Routes whose method and full path are both written in the code"
-        />
-      </dl>
+      {searchOpen ? (
+        searchResults
+      ) : (
+        <>
+          <dl className="grid grid-cols-3 border-b border-line">
+            <Count label="Files" value={files.length} note={repository.skipped > 0 ? `${repository.skipped} skipped` : null} />
+            <Count
+              label="Imports"
+              value={imports}
+              note={repository.unresolved > 0 ? `${repository.unresolved} unresolved` : null}
+              title="Distinct file-to-file imports resolved inside this repository"
+            />
+            <Count
+              label="Routes"
+              value={repository.routes}
+              note={null}
+              title="Routes whose method and full path are both written in the code"
+            />
+          </dl>
 
-      <RankedList
-        title="Most depended on"
-        hint="by files importing it"
-        ranked={ranked.mostDependedOn}
-        figure={(f) => <span className="text-incoming">←{f.fanIn}</span>}
-        paths={paths}
-      />
-      <RankedList
-        title="Imported by nothing"
-        hint="where reading starts"
-        ranked={ranked.unimported}
-        figure={(f) => <span className="text-outgoing">{f.fanOut}→</span>}
-        paths={paths}
-      />
+          <RankedList
+            title="Most depended on"
+            hint="by files importing it"
+            ranked={ranked.mostDependedOn}
+            figure={(f) => <span className="text-incoming">←{f.fanIn}</span>}
+            paths={paths}
+          />
+          <RankedList
+            title="Imported by nothing"
+            hint="where reading starts"
+            ranked={ranked.unimported}
+            figure={(f) => <span className="text-outgoing">{f.fanOut}→</span>}
+            paths={paths}
+          />
 
-      <section className="mt-3 px-3">
-        <h3 className="flex items-baseline justify-between text-[11px] text-fg-muted">
-          <span>Unidentified by convention</span>
-          <span className="text-fg tabular-nums">{files.length - byConvention}</span>
-        </h3>
-        <p className="mt-0.5 text-[11px] text-fg-muted tabular-nums">
-          {byConvention} matched a framework, tool or test convention; only imports reach the rest.
-        </p>
-      </section>
+          <section className="mt-3 px-3">
+            <h3 className="flex items-baseline justify-between text-[11px] text-fg-muted">
+              <span>Unidentified by convention</span>
+              <span className="text-fg tabular-nums">{files.length - byConvention}</span>
+            </h3>
+            <p className="mt-0.5 text-[11px] text-fg-muted tabular-nums">
+              {byConvention} matched a framework, tool or test convention; only imports reach the rest.
+            </p>
+          </section>
 
-      {/* Last and closed: this pane explains the repository first, and the
-          insights are there for whoever goes looking. */}
-      <section className="mt-3 border-t border-line">
-        <button
-          type="button"
-          aria-expanded={insightsOpen}
-          onClick={() => onInsightsOpen(!insightsOpen)}
-          className="flex w-full items-baseline gap-1.5 px-3 py-2 text-left text-[11px] hover:bg-raised"
-        >
-          <span className="w-2 text-fg-muted">{insightsOpen ? "▾" : "▸"}</span>
-          <span className="text-fg">Insights</span>
-          <span className="text-fg-muted">facts from the import graph</span>
-        </button>
-        {insightsOpen && <InsightList files={files} edges={edges} paths={paths} />}
-      </section>
+          {/* Last and closed: this pane explains the repository first, and the
+              insights are there for whoever goes looking. */}
+          <section className="mt-3 border-t border-line">
+            <button
+              type="button"
+              aria-expanded={insightsOpen}
+              onClick={() => onInsightsOpen(!insightsOpen)}
+              className="flex w-full items-baseline gap-1.5 px-3 py-2 text-left text-[11px] hover:bg-raised"
+            >
+              <span className="w-2 text-fg-muted">{insightsOpen ? "▾" : "▸"}</span>
+              <span className="text-fg">Insights</span>
+              <span className="text-fg-muted">facts from the import graph</span>
+            </button>
+            {insightsOpen && <InsightList files={files} edges={edges} paths={paths} />}
+          </section>
+        </>
+      )}
     </div>
   );
 }
@@ -376,25 +483,111 @@ function Selected(props: {
   caption: string;
   tab: Tab;
   onTab: (tab: Tab) => void;
+  searchQuery: string;
+  onSearchQueryChange: (query: string) => void;
+  searchOpen: boolean;
+  onSearchOpen: (open: boolean) => void;
+  onSearchSubmit: () => void;
+  onSearchClear: () => void;
+  searchResults: ReactNode;
   explanation: ReactNode;
   children: ReactNode;
 }) {
+  const activeTab = props.searchOpen ? null : props.tab;
+
+  function chooseTab(tab: Tab) {
+    props.onSearchOpen(false);
+    props.onTab(tab);
+  }
+
   return (
     <div className="pb-3">
       <header className="border-b border-line px-3 pt-2">
         <p className="text-[10px] text-fg-muted">{props.caption}</p>
         <h2 className="leading-4">{props.title}</h2>
-        <div role="tablist" className="mt-2 flex gap-3 text-[11px]">
-          <TabButton tab="structure" label="Structure" current={props.tab} onTab={props.onTab} />
-          <TabButton tab="explanation" label="Explanation" current={props.tab} onTab={props.onTab} />
+        <div className="mt-2 flex items-stretch gap-3 text-[11px]">
+          <div role="tablist" className="flex shrink-0 gap-3">
+            <TabButton tab="structure" label="Structure" current={activeTab} onTab={chooseTab} />
+            <TabButton tab="explanation" label="Explanation" current={activeTab} onTab={chooseTab} />
+          </div>
+          <SearchBox
+            query={props.searchQuery}
+            onQueryChange={props.onSearchQueryChange}
+            open={props.searchOpen}
+            onSubmit={props.onSearchSubmit}
+            onClear={props.onSearchClear}
+            className="-mb-px min-w-0 flex-1 pb-1.5"
+          />
         </div>
       </header>
-      {props.tab === "structure" ? props.children : props.explanation}
+      {props.searchOpen ? props.searchResults : props.tab === "structure" ? props.children : props.explanation}
     </div>
   );
 }
 
-function TabButton({ tab, label, current, onTab }: { tab: Tab; label: string; current: Tab; onTab: (tab: Tab) => void }) {
+function SearchBox(props: {
+  query: string;
+  onQueryChange: (query: string) => void;
+  open: boolean;
+  onSubmit: () => void;
+  onClear: () => void;
+  className?: string;
+}) {
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        props.onSubmit();
+      }}
+      className={`group flex items-center gap-1 border-b ${
+        props.open
+          ? "border-accent text-fg"
+          : "border-transparent text-fg-muted focus-within:border-fg-muted focus-within:text-fg hover:text-fg"
+      } ${props.className ?? ""}`}
+    >
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        aria-hidden="true"
+        className="size-[11px] shrink-0"
+      >
+        <circle cx="7" cy="7" r="4.5" />
+        <path d="M10.5 10.5L14 14" strokeLinecap="round" />
+      </svg>
+      <input
+        type="text"
+        value={props.query}
+        onChange={(e) => props.onQueryChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.currentTarget.blur();
+            props.onClear();
+          }
+        }}
+        placeholder="Search"
+        aria-label="Search folders and files"
+        autoComplete="off"
+        spellCheck={false}
+        className="w-full min-w-0 bg-transparent text-[11px] leading-[inherit] text-fg outline-none placeholder:text-fg-muted group-hover:placeholder:text-fg"
+      />
+      {props.query.length > 0 && (
+        <button
+          type="button"
+          onClick={props.onClear}
+          aria-label="Clear search"
+          title="Clear search"
+          className="shrink-0 leading-none text-fg-muted hover:text-fg"
+        >
+          ×
+        </button>
+      )}
+    </form>
+  );
+}
+
+function TabButton({ tab, label, current, onTab }: { tab: Tab; label: string; current: Tab | null; onTab: (tab: Tab) => void }) {
   const active = tab === current;
   return (
     <button
@@ -402,7 +595,7 @@ function TabButton({ tab, label, current, onTab }: { tab: Tab; label: string; cu
       role="tab"
       aria-selected={active}
       onClick={() => onTab(tab)}
-      className={`-mb-px border-b pb-1.5 ${active ? "border-accent text-fg" : "border-transparent text-fg-muted hover:text-fg"}`}
+      className={`-mb-px shrink-0 border-b pb-1.5 ${active ? "border-accent text-fg" : "border-transparent text-fg-muted hover:text-fg"}`}
     >
       {label}
     </button>
@@ -624,6 +817,167 @@ function GroupStructure({ files, fan }: { files: string[]; fan: { fanIn: number;
       </section>
     </>
   );
+}
+
+function SearchResultsView({
+  results,
+  query,
+  selection,
+  hover,
+  paths,
+  onRevealGroup,
+}: {
+  results: SearchResults;
+  query: string;
+  selection: Selection;
+  hover: Selection;
+  paths: PathActions;
+  onRevealGroup: (dir: string) => void;
+}) {
+  return (
+    <div className="pb-1">
+      <section className="mt-3">
+        <h3 className="flex items-baseline justify-between px-3 pb-0.5 text-[11px]">
+          <span>Folders</span>
+          <span className="text-fg-muted tabular-nums">{results.folders.length}</span>
+        </h3>
+        {results.folders.length === 0 ? (
+          <p className="px-3 text-[11px] text-fg-muted">None.</p>
+        ) : (
+          <ul>
+            {results.folders.map((g) => {
+              const id = groupId(g.dir);
+              const label = folderLabel(g.dir);
+              const slash = g.dir === "." ? -1 : g.dir.lastIndexOf("/");
+              const selected = selection?.kind === "group" && selection.id === id;
+              const hovered = hover?.kind === "group" && hover.id === id;
+              return (
+                <SearchRow
+                  key={g.dir}
+                  label={label}
+                  splitAt={slash >= 0 ? slash + 1 : 0}
+                  query={query}
+                  active={selected || hovered}
+                  onClick={() => onRevealGroup(g.dir)}
+                  onMouseEnter={() => paths.onHover({ kind: "group", id })}
+                  onMouseLeave={() => paths.onHover(null)}
+                  trailing={
+                    <span className="text-fg-muted">
+                      {g.files.length} {g.files.length === 1 ? "file" : "files"}
+                    </span>
+                  }
+                />
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section className="mt-3">
+        <h3 className="flex items-baseline justify-between px-3 pb-0.5 text-[11px]">
+          <span>Files</span>
+          <span className="text-fg-muted tabular-nums">{results.files.length}</span>
+        </h3>
+        {results.files.length === 0 ? (
+          <p className="px-3 text-[11px] text-fg-muted">None.</p>
+        ) : (
+          <ul>
+            {results.files.map((f) => {
+              const slash = f.path.lastIndexOf("/");
+              const selected = selection?.kind === "file" && selection.path === f.path;
+              const hovered = paths.isHovered(f.path);
+              return (
+                <SearchRow
+                  key={f.path}
+                  label={f.path}
+                  splitAt={slash >= 0 ? slash + 1 : 0}
+                  query={query}
+                  active={selected || hovered}
+                  onClick={() => paths.onReveal(f.path)}
+                  onMouseEnter={() => paths.onHover({ kind: "file", path: f.path })}
+                  onMouseLeave={() => paths.onHover(null)}
+                />
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function SearchRow(props: {
+  label: string;
+  splitAt: number;
+  query: string;
+  active: boolean;
+  onClick: () => void;
+  onMouseEnter: () => void;
+  onMouseLeave: () => void;
+  trailing?: ReactNode;
+}) {
+  return (
+    <li>
+      <button
+        type="button"
+        title={props.label}
+        onClick={props.onClick}
+        onMouseEnter={props.onMouseEnter}
+        onMouseLeave={props.onMouseLeave}
+        className={`flex h-[22px] w-full min-w-0 items-center gap-2 px-3 text-left text-[11px] ${
+          props.active ? "bg-accent/15 shadow-[inset_2px_0_0_var(--accent)]" : "hover:bg-raised"
+        }`}
+      >
+        <HighlightedPath text={props.label} splitAt={props.splitAt} query={props.query} />
+        {props.trailing && <span className="shrink-0 text-[10px] tabular-nums">{props.trailing}</span>}
+      </button>
+    </li>
+  );
+}
+
+function HighlightedPath({ text, splitAt, query }: { text: string; splitAt: number; query: string }) {
+  const ranges = useMemo(() => matchRanges(text, query), [text, query]);
+  return (
+    <span className="flex min-w-0 flex-1 overflow-hidden font-mono">
+      {splitAt > 0 && (
+        <span className="truncate text-fg-muted">
+          <HighlightedSlice text={text} ranges={ranges} start={0} end={splitAt} />
+        </span>
+      )}
+      <span className={splitAt > 0 ? "shrink-0" : "min-w-0 truncate"}>
+        <HighlightedSlice text={text} ranges={ranges} start={splitAt} end={text.length} />
+      </span>
+    </span>
+  );
+}
+
+function HighlightedSlice({
+  text,
+  ranges,
+  start,
+  end,
+}: {
+  text: string;
+  ranges: readonly [number, number][];
+  start: number;
+  end: number;
+}) {
+  const parts: ReactNode[] = [];
+  let cursor = start;
+  for (const [mStart, mEnd] of ranges) {
+    const a = Math.max(start, mStart);
+    const b = Math.min(end, mEnd);
+    if (a >= b) continue;
+    if (cursor < a) parts.push(text.slice(cursor, a));
+    parts.push(
+      <mark key={a} className="rounded-[1px] bg-accent/25 text-fg">
+        {text.slice(a, b)}
+      </mark>,
+    );
+    cursor = b;
+  }
+  if (cursor < end) parts.push(text.slice(cursor, end));
+  return <>{parts}</>;
 }
 
 // ── Shared ───────────────────────────────────────────────────────────────────
